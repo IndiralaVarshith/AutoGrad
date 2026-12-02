@@ -21,6 +21,7 @@ export const api = {
   // ---------------------------------------------------------------- sign-in
   authStatus: async () => (await client.get('/auth/status')).data,
   login: async (password) => (await client.post('/auth/login', { password })).data,
+  googleLogin: async (credential) => (await client.post('/auth/google', { credential })).data,
   logout: async () => (await client.post('/auth/logout')).data,
 
   // ------------------------------------------------- exams and question papers

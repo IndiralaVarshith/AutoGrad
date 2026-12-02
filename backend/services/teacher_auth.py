@@ -52,3 +52,44 @@ def session_is_valid(token: str | None, now: float | None = None) -> bool:
     if not expires.isdigit() or not hmac.compare_digest(signature, _signature(expires)):
         return False
     return int(expires) > (now if now is not None else time.time())
+
+
+# ---------------------------------------------------------------------------
+# Optional Google sign-in, next to the password.
+#
+# Off unless GOOGLE_CLIENT_ID is set. Only the Google accounts listed in
+# GOOGLE_ALLOWED_EMAILS can sign in this way: any other Google account is refused.
+# A Google sign-in gives the same session cookie as the password.
+# ---------------------------------------------------------------------------
+
+
+def google_client_id() -> str:
+    return os.getenv("GOOGLE_CLIENT_ID", "").strip()
+
+
+def google_allowed_emails() -> set[str]:
+    raw = os.getenv("GOOGLE_ALLOWED_EMAILS", "")
+    return {email.strip().casefold() for email in raw.split(",") if email.strip()}
+
+
+def google_is_configured() -> bool:
+    # Sessions are signed with the password, so Google sign-in needs it set too.
+    return bool(google_client_id() and google_allowed_emails() and is_configured())
+
+
+def google_email(credential: str) -> str:
+    """Check a Google sign-in token and return its verified email, lower case.
+
+    Raises ValueError when the token is not a valid Google token for this app.
+    """
+    from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token
+
+    claims = id_token.verify_oauth2_token(credential, google_requests.Request(), google_client_id())
+    if not claims.get("email_verified"):
+        raise ValueError("This Google account's email is not verified.")
+    return str(claims.get("email", "")).casefold()
+
+
+def google_email_allowed(email: str) -> bool:
+    return bool(email) and email.casefold() in google_allowed_emails()

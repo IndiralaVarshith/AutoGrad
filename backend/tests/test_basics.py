@@ -40,7 +40,7 @@ def test_everything_else_needs_the_teacher(method, path):
 
 def test_every_route_is_protected_except_the_open_list():
     open_paths = set(main._OPEN_PATHS)
-    assert open_paths == {"/", "/health", "/auth/login", "/auth/logout", "/auth/status"}
+    assert open_paths == {"/", "/health", "/auth/login", "/auth/google", "/auth/logout", "/auth/status"}
 
 
 def test_wrong_password_is_refused_and_right_one_works():

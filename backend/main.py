@@ -64,7 +64,7 @@ app.add_middleware(
 
 
 # These run inside the CORS layer, so a refusal still reaches the page with its reason.
-_OPEN_PATHS = {"/", "/health", "/auth/login", "/auth/logout", "/auth/status"}
+_OPEN_PATHS = {"/", "/health", "/auth/login", "/auth/google", "/auth/logout", "/auth/status"}
 
 
 @app.middleware("http")
