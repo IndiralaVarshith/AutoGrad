@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Eye, EyeOff } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Check, Eye, EyeOff, Loader2 } from 'lucide-react';
 import api from '../api';
 import { Button, errorText } from '../components/ui';
 import Logo from '../components/Logo';
+import {
+  createAccount, rememberedUser, sendReset, signInErrorText, signInWithEmail, signInWithGoogle, startFirebase,
+} from '../firebaseAuth';
 
 const STEPS = [
   'Add the question paper and approve its marks',
@@ -12,100 +15,127 @@ const STEPS = [
   'Approve. Only then is a sheet final',
 ];
 
-const GOOGLE_SCRIPT = 'https://accounts.google.com/gsi/client';
+const TEXT = {
+  signin: { title: 'Welcome back', lead: 'Sign in to your AutoGrade account.', button: 'Sign in', busy: 'Signing in' },
+  signup: { title: 'Create an account', lead: 'Your exams and marks stay in your own account.', button: 'Create account', busy: 'Creating account' },
+  reset: { title: 'Reset your password', lead: 'We will email you a link to choose a new password.', button: 'Send the link', busy: 'Sending' },
+};
 
-/** Load Google's sign-in script once. Resolves to window.google, or rejects if it cannot load. */
-function loadGoogle() {
-  if (window.google?.accounts?.id) return Promise.resolve(window.google);
-  return new Promise((resolve, reject) => {
-    let script = document.querySelector(`script[src="${GOOGLE_SCRIPT}"]`);
-    if (!script) {
-      script = document.createElement('script');
-      script.src = GOOGLE_SCRIPT;
-      script.async = true;
-      document.head.appendChild(script);
-    }
-    script.addEventListener('load', () => resolve(window.google));
-    script.addEventListener('error', reject);
-  });
-}
-
-/** The "Sign in with Google" button. Shown only when the server has Google sign-in set up. */
-function GoogleSignIn({ onLoginSuccess, onError }) {
-  const box = useRef(null);
-  const [clientId, setClientId] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    api.authStatus().then((s) => { if (live) setClientId(s.google_client_id || ''); }).catch(() => {});
-    return () => { live = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!clientId) return undefined;
-    let live = true;
-    loadGoogle().then((google) => {
-      if (!live || !box.current) return;
-      google.accounts.id.initialize({
-        client_id: clientId,
-        callback: async ({ credential }) => {
-          try {
-            setBusy(true);
-            onError('');
-            await api.googleLogin(credential);
-            onLoginSuccess();
-          } catch (err) {
-            onError(err.response ? errorText(err) : 'Could not reach the server. Is the backend running?');
-          } finally {
-            setBusy(false);
-          }
-        },
-      });
-      google.accounts.id.renderButton(box.current, {
-        theme: document.documentElement.dataset.theme === 'dark' ? 'filled_black' : 'outline',
-        size: 'large',
-        shape: 'pill',
-        text: 'signin_with',
-        width: box.current.offsetWidth || 320,
-      });
-    }).catch(() => onError('Google sign-in could not load. Use the password instead.'));
-    return () => { live = false; };
-  }, [clientId, onLoginSuccess, onError]);
-
-  if (!clientId) return null;
+function GoogleMark() {
   return (
-    <div className="mt-5">
-      <div className="flex items-center gap-3 text-[13px] text-muted" aria-hidden="true">
-        <span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" />
-      </div>
-      <div ref={box} className={busy ? 'mt-4 flex justify-center opacity-60' : 'mt-4 flex justify-center'} />
-    </div>
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.3-.4-3.5z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.3-.4-3.5z" />
+    </svg>
   );
 }
 
-/** Every start of the app begins here: the left page explains, the right page signs in. */
+/** Every visit begins here: the left page explains, the right page signs in. */
 export default function Login({ onLoginSuccess }) {
+  const [mode, setMode] = useState('signin');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [attempt, setAttempt] = useState(0);
+  // 'starting' while the settings load, 'ready' to sign in, 'off' when the server has none.
+  const [state, setState] = useState('starting');
+
+  const failed = (message) => {
+    setError(message);
+    if (message) setAttempt((value) => value + 1);
+  };
+
+  /** Swap the Firebase sign-in for the app's session, then open the app. */
+  const openApp = async (user) => {
+    try {
+      await api.startSession(await user.getIdToken());
+      onLoginSuccess();
+    } catch (err) {
+      failed(err.response ? errorText(err) : 'Could not reach the server. Is the backend running?');
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const status = await api.authStatus();
+        if (!status.firebase?.apiKey) {
+          if (live) setState('off');
+          return;
+        }
+        await startFirebase(status.firebase);
+        // Still signed in to Firebase in this browser (the server restarted, say): go straight in.
+        const user = await rememberedUser();
+        if (!live) return;
+        if (user) {
+          setLoading(true);
+          await openApp(user);
+          if (live) setLoading(false);
+        }
+        if (live) setState('ready');
+      } catch {
+        if (live) {
+          setState('ready');
+          failed('Could not reach the server. Is the backend running?');
+        }
+      }
+    })();
+    return () => { live = false; };
+    // Runs once, when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const switchTo = (next) => {
+    setMode(next);
+    setError('');
+    setNotice('');
+  };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    setError('');
+    setNotice('');
+    setLoading(true);
     try {
-      setLoading(true);
-      setError('');
-      await api.login(password);
-      onLoginSuccess();
+      if (mode === 'reset') {
+        await sendReset(email.trim());
+        setNotice(`If an account exists for ${email.trim()}, a reset link is on its way. Check your inbox.`);
+        setMode('signin');
+      } else {
+        const user = mode === 'signup'
+          ? await createAccount(email.trim(), password)
+          : await signInWithEmail(email.trim(), password);
+        await openApp(user);
+      }
     } catch (err) {
-      setError(err.response ? errorText(err) : 'Could not reach the server. Is the backend running?');
-      setAttempt((value) => value + 1);
+      failed(signInErrorText(err));
     } finally {
       setLoading(false);
     }
   };
+
+  const handleGoogle = async () => {
+    setError('');
+    setNotice('');
+    setGoogleLoading(true);
+    try {
+      await openApp(await signInWithGoogle());
+    } catch (err) {
+      failed(signInErrorText(err));
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const text = TEXT[mode];
+  const busy = loading || googleLoading || state === 'starting';
 
   return (
     <div className="grid min-h-dvh place-items-center px-4 py-10">
@@ -130,52 +160,111 @@ export default function Login({ onLoginSuccess }) {
         <div className="notebook-spine hidden md:block" aria-hidden="true" />
 
         <section className="notebook-page notebook-right">
-          <form onSubmit={handleSubmit} className="mx-auto w-full max-w-sm">
+          <div className="mx-auto w-full max-w-sm">
             <div className="mb-8 flex items-center gap-3">
               <Logo size={46} />
               <span className="font-display text-3xl leading-none">AutoGrade</span>
             </div>
 
-            <h1 className="text-[2rem]">Welcome back</h1>
-            <p className="mt-1 text-muted">Enter the teacher password to open the notebook.</p>
+            <h1 className="text-[2rem]">{text.title}</h1>
+            <p className="mt-1 text-muted">{text.lead}</p>
 
-            <div key={attempt} className={attempt > 0 ? 'shake mt-6' : 'mt-6'}>
-              <label htmlFor="password" className="label">Password</label>
-              <div className="relative">
-                <input
-                  id="password"
-                  type={show ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  autoFocus
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  aria-invalid={Boolean(error)}
-                  aria-describedby={error ? 'password-error' : undefined}
-                  className="input pr-11"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShow(!show)}
-                  aria-label={show ? 'Hide password' : 'Show password'}
-                  aria-pressed={show}
-                  className="icon-btn absolute top-0.5 right-0.5"
-                >
-                  {show ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
-                </button>
-              </div>
-              {error && <p id="password-error" role="alert" className="fade mt-2 text-sm font-medium text-bad">{error}</p>}
-            </div>
+            {state === 'off' ? (
+              <p role="alert" className="mt-6 rounded-xl bg-warn-soft px-3.5 py-3 text-sm">
+                Sign-in is not set up on the server yet. Add FIREBASE_WEB_API_KEY to the backend settings.
+              </p>
+            ) : (
+              <>
+                <form onSubmit={handleSubmit} noValidate={false}>
+                  <div key={attempt} className={attempt > 0 ? 'shake mt-6 space-y-4' : 'mt-6 space-y-4'}>
+                    <div>
+                      <label htmlFor="email" className="label">Email</label>
+                      <input
+                        id="email"
+                        type="email"
+                        autoComplete="email"
+                        autoFocus
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        aria-invalid={Boolean(error)}
+                        className="input"
+                      />
+                    </div>
 
-            <Button type="submit" variant="primary" size="lg" loading={loading} className="mt-5 w-full">
-              {loading ? 'Signing in' : 'Sign in'}
-              {!loading && <ArrowRight size={17} aria-hidden="true" />}
-            </Button>
-            <GoogleSignIn onLoginSuccess={onLoginSuccess} onError={setError} />
-            <p className="mt-4 text-center text-[13px] text-muted">
-              You sign in again each time the app starts.
-            </p>
-          </form>
+                    {mode !== 'reset' && (
+                      <div>
+                        <div className="flex items-baseline justify-between">
+                          <label htmlFor="password" className="label">Password</label>
+                          {mode === 'signin' && (
+                            <button type="button" onClick={() => switchTo('reset')} className="text-[13px] font-medium text-primary hover:underline">
+                              Forgot password?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            id="password"
+                            type={show ? 'text' : 'password'}
+                            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                            required
+                            minLength={mode === 'signup' ? 6 : undefined}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            aria-invalid={Boolean(error)}
+                            aria-describedby={mode === 'signup' ? 'password-hint' : undefined}
+                            className="input pr-11"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShow(!show)}
+                            aria-label={show ? 'Hide password' : 'Show password'}
+                            aria-pressed={show}
+                            className="icon-btn absolute top-0.5 right-0.5"
+                          >
+                            {show ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                          </button>
+                        </div>
+                        {mode === 'signup' && <p id="password-hint" className="hint">At least 6 characters.</p>}
+                      </div>
+                    )}
+                  </div>
+
+                  {error && <p role="alert" className="fade mt-3 text-sm font-medium text-bad">{error}</p>}
+                  {notice && <p role="status" className="fade mt-3 text-sm font-medium text-good">{notice}</p>}
+
+                  <Button type="submit" variant="primary" size="lg" loading={loading} disabled={busy} className="mt-5 w-full">
+                    {loading ? text.busy : text.button}
+                    {!loading && <ArrowRight size={17} aria-hidden="true" />}
+                  </Button>
+                </form>
+
+                {mode !== 'reset' && (
+                  <>
+                    <div className="mt-5 flex items-center gap-3 text-[13px] text-muted" aria-hidden="true">
+                      <span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" />
+                    </div>
+                    <Button type="button" size="lg" onClick={handleGoogle} disabled={busy} className="mt-5 w-full">
+                      {googleLoading ? <Loader2 size={17} className="animate-spin" aria-hidden="true" /> : <GoogleMark />}
+                      Continue with Google
+                    </Button>
+                  </>
+                )}
+
+                <p className="mt-5 text-center text-sm text-muted">
+                  {mode === 'signin' && (
+                    <>New here? <button type="button" onClick={() => switchTo('signup')} className="font-semibold text-primary hover:underline">Create an account</button></>
+                  )}
+                  {mode === 'signup' && (
+                    <>Already have an account? <button type="button" onClick={() => switchTo('signin')} className="font-semibold text-primary hover:underline">Sign in</button></>
+                  )}
+                  {mode === 'reset' && (
+                    <button type="button" onClick={() => switchTo('signin')} className="font-semibold text-primary hover:underline">Back to sign in</button>
+                  )}
+                </p>
+              </>
+            )}
+          </div>
         </section>
       </div>
     </div>

@@ -15,7 +15,9 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
-      - key: TEACHER_PASSWORD
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: OLD_EXAMS_OWNER_EMAIL
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false

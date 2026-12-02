@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 from config import get_firestore, get_storage_bucket
 from models.schemas import ReviewApproveRequest, ReviewConfirmRequest, ReviewEditRequest
+from services import exam_owners
 from services import sheet_store
 
 
@@ -115,6 +116,7 @@ def _render_page(source_bytes: bytes, extension: str, page_number: int) -> bytes
 @router.get("/source-page/{exam_id}/{hall_ticket}/{page_number}")
 async def get_source_page(exam_id: str, hall_ticket: str, page_number: int):
     """Render the stored original answer-sheet page for evidence review."""
+    exam_owners.require(exam_id)
     if page_number < 1:
         raise HTTPException(status_code=400, detail="Page numbers start at 1.")
     db = get_firestore()
@@ -192,6 +194,7 @@ async def confirm_question(req: ReviewConfirmRequest):
     Updates the question's routing to AUTO_ACCEPT (or CONFIRMED),
     decrements flagged count, and updates overall paper status.
     """
+    exam_owners.require(req.exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")
@@ -274,6 +277,7 @@ async def edit_question_score(req: ReviewEditRequest):
     Updates the score, recalculates total, records edit reason,
     and writes to review logs.
     """
+    exam_owners.require(req.exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")
@@ -385,6 +389,7 @@ def _load_result(db, exam_id: str, hall_ticket: str) -> tuple:
 @router.post("/confirm-blanks")
 async def confirm_blanks(req: ReviewApproveRequest):
     """The teacher has checked the pages: every answer flagged MISSING really is blank, so 0."""
+    exam_owners.require(req.exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")
@@ -426,6 +431,7 @@ def _approve(db, doc_ref, exam_id: str, hall_ticket: str, data: dict, action: st
 @router.post("/approve")
 async def approve_sheet(req: ReviewApproveRequest):
     """Only this makes a sheet final."""
+    exam_owners.require(req.exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")
@@ -441,6 +447,7 @@ async def approve_sheet(req: ReviewApproveRequest):
 @router.post("/approve-unflagged/{exam_id}")
 async def approve_unflagged(exam_id: str):
     """Approve every sheet with nothing left to decide. Unflagged marks can still be wrong."""
+    exam_owners.require(exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")

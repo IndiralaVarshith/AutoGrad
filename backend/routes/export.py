@@ -14,6 +14,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
 from config import get_firestore
+from services import exam_owners
 from services.marks_validator import safe_int_qnum
 
 
@@ -30,6 +31,7 @@ async def export_exam_results(exam_id: str, include_not_final: bool = False):
     Generate and stream an Excel (.xlsx) file containing all student results.
     Dynamically identifies all questions and builds tabular columns.
     """
+    exam_owners.require(exam_id)
     db = get_firestore()
     if db is None:
         raise HTTPException(status_code=503, detail="Firestore is unavailable.")

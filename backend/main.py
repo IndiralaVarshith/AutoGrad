@@ -64,7 +64,7 @@ app.add_middleware(
 
 
 # These run inside the CORS layer, so a refusal still reaches the page with its reason.
-_OPEN_PATHS = {"/", "/health", "/auth/login", "/auth/google", "/auth/logout", "/auth/status"}
+_OPEN_PATHS = {"/", "/health", "/auth/session", "/auth/logout", "/auth/status"}
 
 
 @app.middleware("http")
@@ -77,11 +77,15 @@ async def limit_and_require_teacher(request: Request, call_next):
             status_code=413,
             content={"detail": f"This upload is over the {config.MAX_REQUEST_MB:g} MB limit. Send fewer sheets at once."},
         )
-    if request.url.path not in _OPEN_PATHS and not teacher_auth.session_is_valid(
-        request.cookies.get(teacher_auth.COOKIE_NAME)
-    ):
+    teacher = teacher_auth.session_teacher(request.cookies.get(teacher_auth.COOKIE_NAME))
+    if request.url.path not in _OPEN_PATHS and teacher is None:
         return JSONResponse(status_code=401, content={"detail": "Please sign in."})
-    return await call_next(request)
+    # The routes read the signed-in account from here, to keep each account's exams apart.
+    token = teacher_auth.current_teacher.set(teacher)
+    try:
+        return await call_next(request)
+    finally:
+        teacher_auth.current_teacher.reset(token)
 
 
 # =========================================================

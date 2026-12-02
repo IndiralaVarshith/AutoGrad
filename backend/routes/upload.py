@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from PIL import Image
 
 from config import get_storage_bucket
+from services import exam_owners
 from services.gemini_client import DailyLimitReached, GeminiCallFailed, RunBudget, RunCapReached, get_client
 from services.gemini_paper import rubric_total_problems
 from services.calibration import applies_to, has_teacher_decisions
@@ -67,6 +68,7 @@ async def upload_answer_sheets(
     Upload one or more answer sheet images/PDFs.
     Stores to Firebase Storage, queues grading in background.
     """
+    exam_owners.require(exam_id)
 
     # Parse student metadata
     try:
@@ -435,6 +437,7 @@ async def evaluate_single_student(
     """
     Accept one student answer sheet for persistent background evaluation.
     """
+    exam_owners.require(exam_id)
     request_started_at = time.perf_counter()
     if not file.filename:
         raise HTTPException(400, "Answer sheet file is required.")
@@ -519,9 +522,23 @@ async def evaluate_single_student(
     )
 
 
+def _require_job_owner(job_id: str) -> None:
+    """A job of another account's exam looks exactly like a job that does not exist."""
+    job = queue_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "Evaluation job was not found.")
+    try:
+        exam_owners.require(job.exam_id)
+    except HTTPException as error:
+        if error.status_code == 404:
+            raise HTTPException(404, "Evaluation job was not found.") from None
+        raise
+
+
 @router.get("/evaluate/jobs/{job_id}")
 def get_evaluation_job(job_id: str):
     """Return actual stage/status and, when ready, the persisted full result."""
+    _require_job_owner(job_id)
     job = queue_manager.get_job(job_id)
     if job is None:
         raise HTTPException(404, "Evaluation job was not found.")
@@ -546,6 +563,7 @@ def get_evaluation_job(job_id: str):
 @router.post("/evaluate/jobs/{job_id}/retry")
 def retry_evaluation_job(job_id: str):
     """Retry a failed job within its bounded attempt limit."""
+    _require_job_owner(job_id)
     try:
         job = queue_manager.retry_job(job_id)
     except ValueError as error:
@@ -566,6 +584,7 @@ def retry_evaluation_job(job_id: str):
 @router.post("/evaluate/jobs/{job_id}/cancel")
 def cancel_evaluation_job(job_id: str):
     """Cancel a queued evaluation or request cancellation at the next stage boundary."""
+    _require_job_owner(job_id)
     existing = queue_manager.get_job(job_id)
     if existing is None:
         raise HTTPException(404, "Evaluation job was not found.")
@@ -587,6 +606,7 @@ def cancel_evaluation_job(job_id: str):
 @router.get("/queue/{exam_id}")
 def get_queue_status(exam_id: str):
     """Retrieve full batch queue status for an examination."""
+    exam_owners.require(exam_id)
     jobs = queue_manager.get_exam_jobs(exam_id)
     return {
         "exam_id": exam_id,
@@ -623,6 +643,7 @@ def get_queue_status(exam_id: str):
 @router.post("/queue/{exam_id}/resume")
 def resume_queue(exam_id: str):
     """Start a new run after the call cap stopped the queue."""
+    exam_owners.require(exam_id)
     _batch_runs.pop(exam_id, None)
     queue_manager.resume()
     queue_manager.start_worker(_execute_grading_job)
@@ -632,6 +653,7 @@ def resume_queue(exam_id: str):
 @router.post("/queue/{exam_id}/retry/{hall_ticket}")
 def retry_failed_job(exam_id: str, hall_ticket: str):
     """Retry an individual failed student job without restarting completed ones."""
+    exam_owners.require(exam_id)
     matching = [
         job for job in queue_manager.get_exam_jobs(exam_id)
         if job.hall_ticket == hall_ticket

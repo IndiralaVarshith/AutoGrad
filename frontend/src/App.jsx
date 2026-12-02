@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BarChart3, Check, ClipboardCheck, FileUp, LogOut, Moon, NotebookPen, Sun } from 'lucide-react';
 import api from './api';
+import { signOutOfFirebase } from './firebaseAuth';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 import Upload from './pages/Upload';
@@ -214,11 +215,15 @@ export default function App() {
     } catch (e) {
       console.warn('Sign out notice:', e);
     }
+    await signOutOfFirebase();
     try {
       sessionStorage.removeItem('autograde_current_page');
+      // The next person to sign in may be another teacher, with other exams.
+      sessionStorage.removeItem('autograde_current_exam_id');
     } catch {
       // ignore
     }
+    setCurrentExamId('');
     setSignedIn(false);
   };
 

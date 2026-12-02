@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 from config import get_firestore
+from services import exam_owners
 from services import sheet_store
 from services.db import db_service
 from services.queue_manager import JobBusy, queue_manager
@@ -54,6 +55,7 @@ def _without_negative_rows(result: dict | None) -> dict | None:
 @router.get("/{exam_id}")
 async def get_all_results(exam_id: str):
     """Return all PaperResult documents for an exam."""
+    exam_owners.require(exam_id)
 
     db = get_firestore()
     if db is None:
@@ -88,6 +90,7 @@ async def get_all_results(exam_id: str):
 @router.get("/{exam_id}/{hall_ticket}")
 async def get_single_result(exam_id: str, hall_ticket: str):
     """Return a single PaperResult for one student."""
+    exam_owners.require(exam_id)
 
     db = get_firestore()
     if db is None:
@@ -124,6 +127,7 @@ async def get_single_result(exam_id: str, hall_ticket: str):
 @router.delete("/{exam_id}/{hall_ticket}")
 async def delete_single_result(exam_id: str, hall_ticket: str):
     """Delete one student's answer sheet: its marks, review log, stored pages and queue entry."""
+    exam_owners.require(exam_id)
     if not db_service.is_connected():
         raise HTTPException(503, "Firestore is unavailable, so nothing was deleted.")
     try:

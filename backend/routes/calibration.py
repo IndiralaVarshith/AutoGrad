@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from config import get_firestore
 from routes.review import _approval_blockers, _approve, _load_result, _log, _refresh_validation_status
 from routes.upload import ALLOWED_MIME, _execute_grading_job, _load_rubric_bundle
+from services import exam_owners
 from services import calibration, sheet_store
 from services.db import db_service
 from services.queue_manager import JobBusy, queue_manager
@@ -80,6 +81,7 @@ def _status(exam_id: str, chosen: dict | None) -> dict:
 
 @router.get("/{exam_id}")
 def calibration_status(exam_id: str):
+    exam_owners.require(exam_id)
     _require_db()
     return _status(exam_id, db_service.get_calibration(exam_id))
 
@@ -87,6 +89,7 @@ def calibration_status(exam_id: str):
 @router.post("/{exam_id}/sheet/{hall_ticket}")
 def use_sheet(exam_id: str, hall_ticket: str, req: UseSheetRequest | None = None):
     """Learn from this sheet. It must be fully marked; if it is, it is approved here too."""
+    exam_owners.require(exam_id)
     req = req or UseSheetRequest()
     db = _require_db()
     doc_ref, data = _load_result(db, exam_id, hall_ticket)
@@ -120,6 +123,7 @@ def use_sheet(exam_id: str, hall_ticket: str, req: UseSheetRequest | None = None
 
 @router.delete("/{exam_id}")
 def stop_calibration(exam_id: str):
+    exam_owners.require(exam_id)
     db = _require_db()
     if not db_service.delete_calibration(exam_id):
         raise HTTPException(404, f"Exam '{exam_id}' is not calibrated.")
@@ -130,6 +134,7 @@ def stop_calibration(exam_id: str):
 @router.post("/{exam_id}/remark")
 def remark_sheets(exam_id: str):
     """Mark again the sheets that came before the calibration, if the teacher has not touched them."""
+    exam_owners.require(exam_id)
     db = _require_db()
     chosen = db_service.get_calibration(exam_id)
     if not chosen:

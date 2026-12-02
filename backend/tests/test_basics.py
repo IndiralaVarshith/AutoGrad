@@ -18,7 +18,7 @@ from tests.conftest import signed_in_client
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def test_status_page_needs_no_local_model_or_password():
+def test_status_page_needs_no_local_model_or_sign_in():
     body = TestClient(main.app).get("/").json()
     assert "ollama" not in body and body["gemini_model"] == config.GEMINI_MODEL
 
@@ -40,53 +40,80 @@ def test_everything_else_needs_the_teacher(method, path):
 
 def test_every_route_is_protected_except_the_open_list():
     open_paths = set(main._OPEN_PATHS)
-    assert open_paths == {"/", "/health", "/auth/login", "/auth/google", "/auth/logout", "/auth/status"}
+    assert open_paths == {"/", "/health", "/auth/session", "/auth/logout", "/auth/status"}
 
 
-def test_wrong_password_is_refused_and_right_one_works():
+TEACHER = teacher_auth.Teacher(uid="uid-1", email="a@school.org")
+
+
+@pytest.fixture
+def firebase_says(monkeypatch):
+    """Stand in for Firebase: the token "good:<uid>:<email>" is a valid sign-in."""
+    def check(id_token):
+        kind, _, rest = id_token.partition(":")
+        if kind != "good":
+            raise ValueError("not valid")
+        uid, _, email = rest.partition(":")
+        return teacher_auth.Teacher(uid=uid, email=email)
+
+    monkeypatch.setattr(teacher_auth, "teacher_from_firebase_token", check)
+
+
+def test_a_firebase_sign_in_starts_a_session_and_logout_ends_it(firebase_says):
     client = TestClient(main.app)
-    assert client.post("/auth/login", json={"password": "nope"}).status_code == 401
+    assert client.post("/auth/session", json={"id_token": "bad"}).status_code == 401
     assert client.get("/auth/status").json()["signed_in"] is False
-    assert client.post("/auth/login", json={"password": "test-password"}).status_code == 200
-    assert client.get("/auth/status").json()["signed_in"] is True
+    response = client.post("/auth/session", json={"id_token": "good:uid-1:a@school.org"})
+    assert response.status_code == 200
+    status = client.get("/auth/status").json()
+    assert status["signed_in"] is True and status["email"] == "a@school.org"
     assert client.post("/auth/logout").status_code == 200
     assert client.get("/auth/status").json()["signed_in"] is False
 
 
-def test_no_password_set_means_nobody_gets_in(monkeypatch):
-    token = teacher_auth.new_session()
-    monkeypatch.delenv("TEACHER_PASSWORD")
+def test_the_shared_password_is_gone():
+    assert TestClient(main.app).post("/auth/login", json={"password": "x"}).status_code in (401, 404, 405)
+
+
+def test_status_gives_the_website_its_firebase_settings():
+    firebase = TestClient(main.app).get("/auth/status").json()["firebase"]
+    assert firebase == {
+        "apiKey": "test-web-api-key",
+        "authDomain": "demo-autograde-tests.firebaseapp.com",
+        "projectId": "demo-autograde-tests",
+    }
+
+
+def test_without_firebase_settings_nobody_gets_in(monkeypatch, firebase_says):
+    token = teacher_auth.new_session(TEACHER)
+    monkeypatch.delenv("FIREBASE_WEB_API_KEY")
     client = TestClient(main.app, cookies={teacher_auth.COOKIE_NAME: token})
-    assert client.post("/auth/login", json={"password": ""}).status_code == 503
+    assert client.post("/auth/session", json={"id_token": "good:u:e@x.org"}).status_code == 503
     assert client.get("/exam").status_code == 401
+    assert client.get("/auth/status").json()["firebase"] == {}
 
 
 def test_session_cookie_cannot_be_forged_or_outlive_its_time():
-    token = teacher_auth.new_session(now=1000)
-    assert teacher_auth.session_is_valid(token, now=1001)
+    token = teacher_auth.new_session(TEACHER, now=1000)
+    assert teacher_auth.session_teacher(token, now=1001) == TEACHER
     assert not teacher_auth.session_is_valid(token, now=1000 + teacher_auth.SESSION_SECONDS + 1)
-    expires, _, signature = token.partition(".")
-    assert not teacher_auth.session_is_valid(f"{int(expires) + 999}.{signature}", now=1001)
+    payload, _, signature = token.partition(".")
+    other = teacher_auth.new_session(teacher_auth.Teacher(uid="uid-2"), now=1000).partition(".")[0]
+    assert not teacher_auth.session_is_valid(f"{other}.{signature}", now=1001)
     assert not teacher_auth.session_is_valid("garbage", now=1001)
     assert not teacher_auth.session_is_valid(None)
 
 
-def test_changing_the_password_ends_old_sessions(monkeypatch):
-    token = teacher_auth.new_session()
-    monkeypatch.setenv("TEACHER_PASSWORD", "another")
-    assert not teacher_auth.session_is_valid(token)
-
-
 def test_restarting_the_server_ends_old_sessions(monkeypatch):
-    token = teacher_auth.new_session()
+    token = teacher_auth.new_session(TEACHER)
     assert teacher_auth.session_is_valid(token)
     # What a fresh start of the server does: a new secret for this run.
     monkeypatch.setattr(teacher_auth, "_RUN_SECRET", "a-later-run")
     assert not teacher_auth.session_is_valid(token)
 
 
-def test_cookie_is_http_only_and_ends_with_the_browser():
-    response = TestClient(main.app).post("/auth/login", json={"password": "test-password"})
+def test_cookie_is_http_only_and_ends_with_the_browser(firebase_says):
+    response = TestClient(main.app).post("/auth/session", json={"id_token": "good:uid-1:a@school.org"})
     cookie = response.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
     assert "max-age" not in cookie and "expires" not in cookie

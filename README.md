@@ -21,7 +21,7 @@ and "answer any 3 of 5".
   so you check it beside the scanned page.
 - **Calibration from one sheet (optional):** mark one sheet yourself and the app marks the rest the same way.
 - **Delete buttons** for every exam, question paper and answer sheet.
-- **Sign-in every time:** the app always opens on the password page when it starts.
+- **Teacher accounts:** sign in with email and password or with Google (Firebase Authentication). Each account sees only its own exams.
 - **Notebook look**, in light and dark mode.
 
 ---
@@ -59,7 +59,8 @@ Then open `backend/.env` and fill in:
 |---|---|
 | `GEMINI_API_KEY` | Your key from [Google AI Studio](https://aistudio.google.com/) |
 | `GEMINI_MODEL` | The Gemini model to use |
-| `TEACHER_PASSWORD` | The password you will sign in with |
+| `FIREBASE_WEB_API_KEY` | The Web API key from Firebase console → Project settings (public, not a secret) |
+| `OLD_EXAMS_OWNER_EMAIL` | Optional: the account that owns exams made before accounts existed |
 
 ---
 
@@ -196,7 +197,8 @@ Service accounts → Generate new private key).
    | Setting | What to put |
    |---|---|
    | `GEMINI_API_KEY` | Your Gemini key |
-   | `TEACHER_PASSWORD` | The sign-in password |
+   | `FIREBASE_WEB_API_KEY` | The Firebase Web API key, for teacher sign-in |
+   | `OLD_EXAMS_OWNER_EMAIL` | Optional: the account that owns exams made before accounts existed |
    | `FIREBASE_SERVICE_ACCOUNT_JSON` | The whole contents of the service account JSON file |
 
 4. When the backend is live, open `https://autograde-backend-26z3.onrender.com/health`. It should say `healthy`.

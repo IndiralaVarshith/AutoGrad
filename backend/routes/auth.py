@@ -1,4 +1,4 @@
-"""Teacher login with the shared password, or with an allowed Google account."""
+"""Teacher sign-in with a Firebase account: email and password, or Google."""
 
 from __future__ import annotations
 
@@ -13,53 +13,32 @@ from services import teacher_auth
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
-class LoginRequest(BaseModel):
-    password: str
+class SessionRequest(BaseModel):
+    id_token: str
 
 
-@router.post("/login")
-async def login(request: LoginRequest, response: Response):
+@router.post("/session")
+async def start_session(request: SessionRequest, response: Response):
+    """Swap a Firebase ID token for the app's session cookie."""
     if not teacher_auth.is_configured():
-        raise HTTPException(503, "TEACHER_PASSWORD is not set on the server, so nobody can sign in.")
-    if not teacher_auth.password_matches(request.password):
-        await asyncio.sleep(1)  # Slows down password guessing.
-        raise HTTPException(401, "That password is not right.")
-    _set_session_cookie(response)
-    return {"signed_in": True}
-
-
-def _set_session_cookie(response: Response) -> None:
+        raise HTTPException(503, "Sign-in is not set up on the server: FIREBASE_WEB_API_KEY is missing.")
+    try:
+        teacher = await asyncio.to_thread(teacher_auth.teacher_from_firebase_token, request.id_token)
+    except ValueError:
+        await asyncio.sleep(1)
+        raise HTTPException(401, "Sign-in did not work. Please sign in again.")
+    except Exception as error:
+        print(f"[Auth] Sign-in token not checked: {type(error).__name__}")
+        raise HTTPException(503, "Could not check the sign-in right now. Please try again.")
     # No max_age: the cookie ends with the browser. The session also ends when the server restarts.
     response.set_cookie(
         teacher_auth.COOKIE_NAME,
-        teacher_auth.new_session(),
+        teacher_auth.new_session(teacher),
         httponly=True,
         samesite="lax",
         secure=config.COOKIE_SECURE,
     )
-
-
-class GoogleLoginRequest(BaseModel):
-    credential: str
-
-
-@router.post("/google")
-async def google_login(request: GoogleLoginRequest, response: Response):
-    if not teacher_auth.google_is_configured():
-        raise HTTPException(503, "Google sign-in is not set up on the server.")
-    try:
-        email = await asyncio.to_thread(teacher_auth.google_email, request.credential)
-    except ValueError:
-        await asyncio.sleep(1)
-        raise HTTPException(401, "Google sign-in did not work. Please try again.")
-    except Exception as error:
-        print(f"[Auth] Google token not checked: {type(error).__name__}")
-        raise HTTPException(503, "Could not reach Google to check the sign-in. Please try again.")
-    if not teacher_auth.google_email_allowed(email):
-        await asyncio.sleep(1)
-        raise HTTPException(403, f"{email} is not allowed to sign in. Ask the admin to add it.")
-    _set_session_cookie(response)
-    return {"signed_in": True}
+    return {"signed_in": True, "email": teacher.email}
 
 
 @router.post("/logout")
@@ -70,9 +49,11 @@ async def logout(response: Response):
 
 @router.get("/status")
 async def status(autograde_session: str | None = Cookie(default=None)):
+    teacher = teacher_auth.session_teacher(autograde_session)
     return {
-        "signed_in": teacher_auth.session_is_valid(autograde_session),
-        "password_configured": teacher_auth.is_configured(),
-        # Empty when Google sign-in is off. A client ID is public, not a secret.
-        "google_client_id": teacher_auth.google_client_id() if teacher_auth.google_is_configured() else "",
+        "signed_in": teacher is not None,
+        "email": teacher.email if teacher else "",
+        "configured": teacher_auth.is_configured(),
+        # What the website signs in with. Public settings, not secrets.
+        "firebase": teacher_auth.web_config(),
     }

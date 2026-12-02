@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
+from services import exam_owners
 import config
 from services.gemini_client import (
     BadModelResponse, DailyLimitReached, GeminiError, ReplyCutOff, RunCapReached,
@@ -95,6 +96,8 @@ async def exam_setup(
         exam_id = exam_id.strip()
         if not exam_id:
             raise HTTPException(400, "exam_id is required.")
+        # The exam becomes this account's, or is refused if another account uses the ID.
+        exam_owners.claim(exam_id)
 
         if not question_paper.filename:
             raise HTTPException(400, "Question paper is required.")
@@ -354,6 +357,7 @@ def _paper_response(
 @router.post("/{exam_id}/rubric/draft-criteria")
 async def draft_rubric_criteria(exam_id: str, answer_key: UploadFile = File(...)):
     """Draft criteria from an answer key. Nothing is saved or approved here."""
+    exam_owners.require(exam_id)
     paper = _load_saved_paper(exam_id.strip())
     if not paper:
         raise HTTPException(404, "Upload the question paper for this exam first.")
@@ -396,6 +400,7 @@ async def approve_rubric(request: RubricApproveRequest):
         exam_id = request.exam_id.strip()
         if not exam_id:
             raise HTTPException(400, "exam_id is required.")
+        exam_owners.require(exam_id)
 
         if not request.rubric:
             raise HTTPException(400, "Rubric questions list is empty.")
@@ -510,6 +515,9 @@ async def list_exams():
     """Retrieve list of all exams from Firestore."""
     try:
         exams = db_service.list_exams()
+        # Each account sees only its own exams.
+        mine = exam_owners.visible_exam_ids([str(e.get("exam_id", "")) for e in exams])
+        exams = [e for e in exams if str(e.get("exam_id", "")) in mine]
         return {"exams": exams, "count": len(exams)}
     except Exception as error:
         raise HTTPException(500, f"Failed to list exams: {error}")
@@ -527,6 +535,7 @@ async def get_exam_rubric(exam_id: str):
     Retrieve the teacher-approved rubric for an exam.
     Checks both the sub-collection path and the top-level rubrics collection.
     """
+    exam_owners.require(exam_id)
     exam_id = exam_id.strip()
     rubric_doc = db_service.get_approved_rubric(exam_id)
     if not rubric_doc:
@@ -545,6 +554,7 @@ async def get_exam_rubric(exam_id: str):
 @router.delete("/{exam_id}")
 async def delete_exam(exam_id: str):
     """Delete the question paper, its approved marks and every answer sheet graded for it."""
+    exam_owners.require(exam_id)
     exam_id = exam_id.strip()
     if not db_service.is_connected():
         raise HTTPException(503, "Firestore is unavailable, so nothing was deleted.")
@@ -568,6 +578,8 @@ async def delete_exam(exam_id: str):
         sheet_store.delete_cloud_copies(exam_id)
     except Exception as error:
         print(f"[ExamDelete] Cloud copies not removed for {exam_id}: {type(error).__name__}")
+    # The exam ID is free again, for any account.
+    exam_owners.forget(exam_id)
     return {
         "success": True,
         "exam_id": exam_id,
@@ -587,6 +599,7 @@ async def delete_question_paper(exam_id: str):
     Refused while answer sheets are marked or waiting against it: those marks would lose
     the paper they were given for. Delete the sheets first, or delete the whole exam.
     """
+    exam_owners.require(exam_id)
     exam_id = exam_id.strip()
     if not db_service.is_connected():
         raise HTTPException(503, "Firestore is unavailable, so nothing was deleted.")
@@ -620,6 +633,7 @@ async def delete_question_paper(exam_id: str):
 @router.get("/{exam_id}")
 async def get_exam_details(exam_id: str):
     """Retrieve exam record and its approved rubric metadata."""
+    exam_owners.require(exam_id)
     exam_id = exam_id.strip()
     exam_doc = db_service.get_exam(exam_id)
     if not exam_doc:
